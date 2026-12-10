@@ -1,24 +1,6 @@
 import type { Partner, Session } from '../models/CompanionModels';
 import { INK, MOSS, MUTED, NOTE, PAPER, SAGE } from './Theme';
-
-@Component
-export struct PartnerAvatar {
-  @Prop diameter: number = 36;
-  @Prop cool: boolean = false;
-
-  build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Row().width(this.diameter * 0.32).height(this.diameter * 0.56).borderRadius(this.diameter * 0.05)
-        .backgroundColor('#59FFFDFA').rotate({ angle: 17 })
-        .translate({ y: -this.diameter * 0.06 })
-      Row().width(this.diameter * 0.83).height(this.diameter * 0.10).borderRadius(this.diameter * 0.03)
-        .backgroundColor('#293F6553').rotate({ angle: -16 })
-    }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2).clip(true)
-      .linearGradient({ angle: 122, colors: this.cool ?
-        [['#B1C8CE', 0.118], ['#EAF0EA', 0.535], ['#8CA3AD', 0.906]] :
-        [['#91A48A', 0.118], ['#F5E1AC', 0.535], ['#C7B091', 0.906]] })
-  }
-}
+import { PartnerAvatar } from './PetArt';
 
 @Component
 export struct PartnerDrawer {
@@ -28,6 +10,7 @@ export struct PartnerDrawer {
   @Prop activeSessionId: string = '';
   @Prop search: string = '';
   @Prop canCreateSession: boolean = false;
+  onAvatar: () => void = () => {};
   onClose: () => void = () => {};
   onSelectPartner: (id: string) => void = () => {};
   onEditPartner: (id: string) => void = () => {};
@@ -35,6 +18,10 @@ export struct PartnerDrawer {
   onOpenPractice: () => void = () => {};
   onSearchChange: (value: string) => void = () => {};
   onSelectSession: (id: string) => void = () => {};
+
+  private activePet(): number {
+    return this.partners.find((item: Partner): boolean => item.id === this.activePartnerId)?.petId ?? 0;
+  }
 
   build() {
     Column({ space: 13 }) {
@@ -49,12 +36,12 @@ export struct PartnerDrawer {
         Row({ space: 10 }) {
           ForEach(this.partners, (item: Partner) => {
             Column({ space: 8 }) {
-              PartnerAvatar({ diameter: 36, cool: item.id !== 'he' })
+              PartnerAvatar({ diameter: 40, petId: item.petId })
               Text(item.name).fontSize(12).fontColor(INK).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             }.id(`partner-select-${item.id}`).width(72).height(78).justifyContent(FlexAlign.Center)
               .borderRadius(12).backgroundColor(this.activePartnerId === item.id ? SAGE : Color.Transparent)
               .onClick(() => { this.onSelectPartner(item.id); })
-          }, (item: Partner) => `${item.id}-${item.name}`)
+          }, (item: Partner) => `${item.id}-${item.name}-${item.petId}`)
           Column({ space: 8 }) {
             Stack() {
               Image($r('app.media.icon_add_partner')).width(18).height(18).objectFit(ImageFit.Contain)
@@ -88,9 +75,19 @@ export struct PartnerDrawer {
               .backgroundColor(this.activeSessionId === item.id ? SAGE : Color.Transparent).borderRadius(10)
               .onClick(() => { this.onSelectSession(item.id); })
           }, (item: Session) => `${item.id}-${item.title}`)
-          Button('编辑伙伴', { type: ButtonType.Capsule }).id('partner-edit').fontColor(MOSS).fontSize(14).height(44)
-            .backgroundColor(Color.Transparent).margin({ top: 15 })
-            .onClick(() => { this.onEditPartner(this.activePartnerId); })
+          Row({ space: 4 }) {
+            Button('编辑伙伴', { type: ButtonType.Capsule }).id('partner-edit').fontColor(MOSS).fontSize(14).height(44)
+              .backgroundColor(Color.Transparent).layoutWeight(4).padding({ left: 4, right: 4 })
+              .onClick(() => { this.onEditPartner(this.activePartnerId); })
+            Button({ type: ButtonType.Capsule }) {
+              Row({ space: 6 }) {
+                PartnerAvatar({ diameter: 33, petId: this.activePet() })
+                Text('更换头像  ›').fontSize(14).fontColor(MOSS)
+              }
+            }.id('partner-avatar').accessibilityText('更换头像').height(44).layoutWeight(5)
+              .padding({ left: 4, right: 4 }).backgroundColor(SAGE)
+              .onClick(() => { this.onAvatar(); })
+          }.width('100%').margin({ top: 15 })
         }.width('100%')
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor(PAPER)

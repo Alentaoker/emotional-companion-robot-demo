@@ -11,7 +11,7 @@ export interface ChatGateway {
 export interface ConversationRecords {
   addSession(partnerId: string): Promise<Session>;
   addMessage(sessionId: string, role: string, content: string, recallMomentId?: string,
-    sharedMemoryText?: string): Promise<Message>;
+    sharedMemoryText?: string, careQuote?: string): Promise<Message>;
   getMessages(sessionId: string): Message[];
 }
 

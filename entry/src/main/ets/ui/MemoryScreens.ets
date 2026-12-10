@@ -9,11 +9,13 @@ function memoryPrimaryAction() {
 
 @Component
 export struct JournalScreen {
+  @Prop targetId: string = '';
+  private journalScroll: Scroller = new Scroller();
   @Prop moments: Moment[] = [];
   onAdd: () => void = () => {};
 
   build() {
-    Scroll() {
+    Scroll(this.journalScroll) {
       Column({ space: 18 }) {
         if (this.moments.length === 0) {
           Column({ space: 14 }) {
@@ -48,6 +50,22 @@ export struct JournalScreen {
         }, (item: Moment) => item.id)
       }.width('100%').padding({ left: 24, right: 24, top: 14, bottom: 24 })
     }.height('100%').width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
+      .id('journal-scroll').onAppear(() => {
+        if (this.targetId) {
+          setTimeout(() => {
+            try {
+              const ui = this.getUIContext();
+              const utils = ui.getComponentUtils();
+              const target = utils.getRectangleById('moment-' + this.targetId);
+              const viewport = utils.getRectangleById('journal-scroll');
+              this.journalScroll.scrollTo({ xOffset: 0, yOffset: Math.max(0,
+                ui.px2vp(target.windowOffset.y - viewport.windowOffset.y) - 12) });
+            } catch (_) {
+              // The journal may already have been closed.
+            }
+          }, 85);
+        }
+      })
   }
 }
 

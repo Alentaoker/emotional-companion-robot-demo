@@ -1,10 +1,22 @@
 import { util } from '@kit.ArkTS';
-import { fileIo } from '@kit.CoreFileKit';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 
 const MAX_SIDE = 1024;
 const MAX_JPEG_BYTES = 512 * 1024;
 const UNREADABLE_PHOTO = '这张照片无法发送，请换一张照片。';
+
+export function recallPhotoExists(uri: string): boolean {
+  if (!uri) {
+    return false;
+  }
+  try {
+    const path = uri.startsWith('file://') ? new fileUri.FileUri(uri).path : uri;
+    return path.startsWith('/') && fileIo.accessSync(path);
+  } catch (_error) {
+    return false;
+  }
+}
 
 async function correctOrientation(source: image.ImageSource, thumbnail: image.PixelMap): Promise<void> {
   const orientation = await source.getImageProperty(image.PropertyKey.ORIENTATION).catch(() => '');

@@ -894,7 +894,7 @@ export struct PracticeScreen {
         }
       }.width('100%').height('100%')
       if (this.activeSheet !== '') {
-        Column().width('100%').height('100%').backgroundColor('#5C26322B')
+        Column().width('100%').height('100%').backgroundColor('#5C443642')
           .onClick(() => { this.dismissOverlay(); })
         if (this.activeSheet === 'actions') {
           this.practiceActions()

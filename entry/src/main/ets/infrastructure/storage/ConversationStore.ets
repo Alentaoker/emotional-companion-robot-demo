@@ -12,9 +12,18 @@ interface ChatState {
 
 const DEFAULT_PARTNER: Partner = {
   id: 'he',
+  petId: 0,
   name: '小禾',
   prompt: '你是小禾，一位温柔、真诚、有分寸的 AI 朋友。用简短自然的中文聊天。回应感受，也记得用户确实说过的事。没有可靠来源时请坦诚，不编造共同经历。'
 };
+
+function validPetId(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value < 6;
+}
+
+function defaultPetId(partnerId: string): number {
+  return partnerId === DEFAULT_PARTNER.id ? DEFAULT_PARTNER.petId : 1;
+}
 
 function defaultState(): ChatState {
   return { schemaVersion: 1, partners: [DEFAULT_PARTNER], sessions: [], messages: [] };
@@ -38,6 +47,12 @@ export class ConversationStore implements ConversationRecords {
       if (state.schemaVersion !== 1 || !Array.isArray(state.partners) ||
         !Array.isArray(state.sessions) || !Array.isArray(state.messages)) {
         throw new Error('本地对话数据格式无法识别，已保留原始文件。');
+      }
+      // Older v1 records have no petId. Persist the default on the next regular write.
+      for (const partner of state.partners) {
+        if (!validPetId(partner.petId)) {
+          partner.petId = defaultPetId(partner.id);
+        }
       }
       this.state = state;
     } else {
@@ -63,15 +78,22 @@ export class ConversationStore implements ConversationRecords {
     return this.state.messages.filter((message: Message): boolean => sessions.has(message.sessionId));
   }
 
-  async savePartner(id: string, name: string, prompt: string): Promise<Partner> {
+  async savePartner(id: string, name: string, prompt: string, petId?: number): Promise<Partner> {
     const cleanName = name.trim();
     const cleanPrompt = prompt.trim();
     if (!cleanName || !cleanPrompt) {
       throw new Error('请填写伙伴名字和性格设定。');
     }
-    const partner: Partner = { id: id || util.generateRandomUUID(), name: cleanName, prompt: cleanPrompt };
+    if (petId !== undefined && !validPetId(petId)) {
+      throw new Error('请选择有效的伙伴头像。');
+    }
     const partners = this.state.partners.slice();
-    const existing = partners.findIndex((item: Partner): boolean => item.id === partner.id);
+    const partnerId = id || util.generateRandomUUID();
+    const existing = partners.findIndex((item: Partner): boolean => item.id === partnerId);
+    const currentPet = existing >= 0 ? partners[existing].petId : defaultPetId(partnerId);
+    const partner: Partner = {
+      id: partnerId, name: cleanName, prompt: cleanPrompt, petId: petId ?? currentPet
+    };
     if (existing >= 0) {
       partners[existing] = partner;
     } else {
@@ -105,13 +127,14 @@ export class ConversationStore implements ConversationRecords {
   }
 
   async addMessage(sessionId: string, role: string, content: string, recallMomentId?: string,
-    sharedMemoryText?: string): Promise<Message> {
+    sharedMemoryText?: string, careQuote?: string): Promise<Message> {
     const existing = this.state.sessions.find((item: Session): boolean => item.id === sessionId);
     if (!existing || !content.trim() || (role !== 'user' && role !== 'assistant')) {
       throw new Error('这条消息无法写入对话。');
     }
     const message: Message = {
-      id: util.generateRandomUUID(), sessionId, role, content, createdAt: Date.now(), recallMomentId, sharedMemoryText
+      id: util.generateRandomUUID(), sessionId, role, content, createdAt: Date.now(), recallMomentId, sharedMemoryText,
+      careQuote
     };
     const firstUser = role === 'user' && !this.state.messages.some((item: Message): boolean =>
       item.sessionId === sessionId && item.role === 'user');

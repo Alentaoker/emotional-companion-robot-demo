@@ -49,7 +49,8 @@ export function memoryTextFromMessage(message: Message): string {
   const text = original.replace(LEGACY_RECALL, '').trim();
   const recallPrompt = text === '想聊聊这段随记。' && (message.recallMomentId !== undefined || text !== original);
   const sharedPrompt = text === '想聊聊这段时间的随记。' && message.sharedMemoryText !== undefined;
-  return recallPrompt || sharedPrompt ? '' : text;
+  const carePrompt = text === '想聊聊这个。' && message.careQuote !== undefined;
+  return recallPrompt || sharedPrompt || carePrompt ? '' : text;
 }
 
 function extractSentences(text: string, remembered: boolean): string[] {

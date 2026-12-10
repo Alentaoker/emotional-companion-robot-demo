@@ -1,13 +1,21 @@
+import { CareFlow, CareView } from '../application/CareFlow';
+import { CarePreferences, CareTopic } from '../models/CareModels';
+import { careDay } from '../memory/CareTopics';
+import { chatConfigured, publicSearch, searchName, searchConfigured, searchEndpoint, SearchSource } from '../models/SearchModels';
+import { SearchClient } from '../infrastructure/providers/SearchClient';
+import { CareCard, careLead } from '../ui/CareCard';
+import { CareSettings, TopicList } from '../ui/CareSettings';
 import { common } from '@kit.AbilityKit';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { CompanionServices } from '../application/CompanionServices';
 import { ChatDraft, errorText } from '../application/ConversationService';
 import { pickJournalPhoto } from '../infrastructure/media/PhotoPicker';
 import { Message, Moment, Partner, Session } from '../models/CompanionModels';
-import { ApiConfig, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, emptyApiConfig, isOfficialDeepSeek } from '../models/ProviderConfig';
+import { ApiConfig, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, emptyApiConfig, isOfficialDeepSeek, normalizeEffort, supportsThinking } from '../models/ProviderConfig';
 import { ChatScreen } from '../ui/ChatScreen';
 import { JournalScreen, RecallScreen, SharedMemorySheet } from '../ui/MemoryScreens';
-import { PartnerAvatar, PartnerDrawer } from '../ui/PartnerDrawer';
+import { PartnerAvatar, PetOptions, PetPicker, PetScene } from '../ui/PetArt';
+import { PartnerDrawer } from '../ui/PartnerDrawer';
 import { PracticeScreen } from '../ui/PracticeScreen';
 import { PAPER, WHITE, INK, MOSS, SAGE, MUTED, LINE, NOTE } from '../ui/Theme';
 
@@ -40,6 +48,10 @@ struct Index {
   @State private canRetry: boolean = false;
   @State private readingMessage: string = '';
   @State private sessionSearch: string = '';
+  @State private editPet: number = 1;
+  @State private savingPet: boolean = false;
+  @State private petError: string = '';
+  private petReturn: string = '';
   @State private partnerEditId: string = '';
   @State private partnerName: string = '';
   @State private partnerPrompt: string = '';
@@ -47,6 +59,13 @@ struct Index {
   @State private chatBaseUrl: string = '';
   @State private chatKey: string = '';
   @State private chatModel: string = '';
+  @State private thinkingEnabled: boolean = false;
+  @State private thinkingEffort: string = 'high';
+  @State private rollingSummaryEnabled: boolean = false;
+  @State private embeddingsEnabled: boolean = false;
+  @State private embeddingsBaseUrl: string = '';
+  @State private embeddingsModel: string = '';
+  @State private embeddingsKey: string = '';
   @State private asrBaseUrl: string = '';
   @State private asrKey: string = '';
   @State private asrModel: string = '';
@@ -67,10 +86,238 @@ struct Index {
   @State private attachedRecallId: string = '';
   @State private sharedMemoryPreview: string = '';
   @State private attachedSharedMemory: string = '';
+  @State private attachedCare: string = '';
+  @State private careView: CareView = new CareView();
+  @State private carePrefs: CarePreferences = new CarePreferences();
+  @State private careTopics: CareTopic[] = [];
+  @State private expandedCare: boolean = false;
+  @State private carePage: string = '';
+  @State private searchProvider: string = 'so';
+  @State private searchBaseUrl: string = '';
+  @State private searchKey: string = '';
+  @State private journalTarget: string = '';
+  private flow?: CareFlow;
+  private foreground: boolean = true;
+  private searchTest: SearchClient = new SearchClient();
+  private testTicket: number = 0;
   private app: CompanionServices | undefined = undefined;
   private config: ApiConfig = emptyApiConfig();
   private chatScroll: Scroller = new Scroller();
   private replyCancelled: boolean = false;
+
+  onPageShow(): void {
+    this.foreground = true;
+    this.refreshCare();
+  }
+
+  onPageHide(): void {
+    this.foreground = false;
+    this.flow?.cancel();
+    this.stopSearchTest();
+  }
+
+  private refreshCare(): void {
+    if (!this.foreground || !this.ready || this.tab !== 0 || this.practiceVisible ||
+      this.replying || this.panel !== '' || !this.flow) {
+      return;
+    }
+    try {
+      this.flow.refresh(this.partnerId, this.config);
+    } catch (_) {
+      this.flow.clear();
+    }
+  }
+
+  private changeQuery(value: string): boolean {
+    try {
+      return this.flow?.edit(value) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private handleCare(action: string): void {
+    if (!this.app || !this.flow) {
+      return;
+    }
+    const card = this.careView.card;
+    if (careDay(Date.now()) !== card.day) {
+      this.flow.clear();
+      this.refreshCare();
+      return;
+    }
+    try {
+      if (action === 'expand') {
+        this.expandedCare = true;
+      } else if (action === 'settings' || action === 'service') {
+        this.openSettings();
+        this.settingsTab = 3;
+        this.carePage = action === 'service' ? action : '';
+      } else if (action === 'search' || action === 'retry') {
+        void this.flow.run(this.config);
+      } else if (action === 'cancel') {
+        this.flow.cancel();
+      } else if (action === 'discuss') {
+        if (this.replying) {
+          this.feedback('等回复结束后再聊这段。');
+          return;
+        }
+        if (card.moment) {
+          this.chatAbout(card.moment);
+        } else {
+          this.attachedRecallId = '';
+          this.attachedSharedMemory = '';
+          const parts: string[] = [careLead(card, this.careView.stage)];
+          if (this.careView.summary) {
+            parts.push('搜索摘要：' + this.careView.summary);
+            this.careView.sources.forEach((source: SearchSource) => {
+              parts.push('来源：' + source.title + ' ' + source.url);
+            });
+          }
+          this.attachedCare = parts.join('\n');
+        }
+        this.flow.clear();
+        this.scrollToLatest();
+      } else if (action === 'dismiss' || action === 'decline') {
+        this.flow.clear();
+        if (action === 'decline') {
+          this.app.care.decline(card);
+          this.getUIContext().getPromptAction().showToast({ message: '好，这个话题先不聊了。' });
+        } else {
+          this.app.care.dismiss(card);
+        }
+      }
+    } catch (_) {
+      this.feedback('关怀设置未能保存，请稍后再试。');
+    }
+  }
+
+  private openCarePage(page: string): void {
+    this.settingsResult = '';
+    if (page === 'topics' && this.app) {
+      this.careTopics = this.app.care.topics(this.partnerId);
+    }
+    this.carePage = page;
+  }
+
+  private changeTopic(topic: CareTopic, remove: boolean): void {
+    if (!this.app) {
+      return;
+    }
+    try {
+      if (remove) {
+        this.app.care.removeTopic(topic.id);
+        this.getUIContext().getPromptAction().showToast({
+          message: '已删除。如果记录里还常提到，它可能会再被认出来。'
+        });
+      } else {
+        this.app.care.setDisabled(topic.id, !topic.disabled);
+      }
+      if (this.careView.card.id === topic.id) {
+        this.flow?.clear();
+      }
+      this.careTopics = this.careTopics.filter((item: CareTopic) => item.id !== topic.id || !remove);
+      if (!remove) {
+        const changed = this.app.care.topics(this.partnerId);
+        this.careTopics = changed.filter((item: CareTopic) => this.careTopics.some((old: CareTopic) => old.id === item.id));
+      }
+    } catch (_) {
+      this.settingsResult = '话题状态未能保存，请稍后重试。';
+    }
+  }
+
+  private stopSearchTest(): void {
+    this.testTicket++;
+    this.searchTest.cancel();
+    if (this.settingsTab === 3) {
+      this.testingProvider = false;
+    }
+  }
+
+  private async testSearch(): Promise<void> {
+    const config = this.editedConfig();
+    if (this.testingProvider || !searchConfigured(config)) {
+      this.settingsResult = '请填写完整的 HTTPS 搜索地址和 API Key。';
+      return;
+    }
+    const ticket = ++this.testTicket;
+    this.testingProvider = true;
+    this.settingsResult = '';
+    try {
+      const result = await this.searchTest.test(config);
+      if (ticket === this.testTicket) {
+        this.settingsResult = result;
+      }
+    } catch (error) {
+      if (ticket === this.testTicket) {
+        this.settingsResult = errorText(error as Error, '搜索连接失败。');
+      }
+    } finally {
+      if (ticket === this.testTicket) {
+        this.testingProvider = false;
+      }
+    }
+  }
+
+  private switchSearch(provider: string): void {
+    if (this.testingProvider || provider === this.searchProvider) {
+      return;
+    }
+    this.settingsResult = '';
+    this.searchProvider = provider;
+    this.searchBaseUrl = provider === this.config.searchProvider ?
+      (this.config.searchBaseUrl || searchEndpoint(provider)) : searchEndpoint(provider);
+    this.searchKey = provider === this.config.searchProvider ? (this.config.searchKey ?? '') : '';
+  }
+
+  @Builder
+  searchChoice(label: string, value: string) {
+    Text(label).id('care-provider-' + value).layoutWeight(1).textAlign(TextAlign.Center).height(40)
+      .fontSize(13).fontColor(MOSS).borderRadius(12).backgroundColor(this.searchProvider === value ? SAGE : NOTE)
+      .onClick(() => { this.switchSearch(value); })
+  }
+
+  @Builder
+  searchSettings() {
+    Text('服务商').fontSize(14).fontColor(MUTED)
+    Row({ space: 5 }) {
+      this.searchChoice('360 搜索', 'so')
+      this.searchChoice('百度搜索', 'baidu')
+    }.width('100%')
+    Row({ space: 5 }) {
+      this.searchChoice('央视网', 'cctv')
+      this.searchChoice('博查', 'bocha')
+      this.searchChoice('Tavily', 'tavily')
+    }.width('100%')
+    if (publicSearch(this.searchProvider)) {
+      Text(searchName(this.searchProvider) + ' · 无需搜索密钥').fontSize(15).fontColor(INK)
+      Text(searchEndpoint(this.searchProvider)).fontSize(13).fontColor(MUTED)
+    } else {
+      if (this.searchProvider === 'baidu') {
+        Text('使用百度智能云千帆 API Key，超出免费额度可能收费。').fontSize(13).fontColor(MUTED).lineHeight(20)
+      }
+      this.field('API 地址', 'https://…', this.searchBaseUrl, 'api-search-base', (value: string) => {
+        if (value.trim() !== this.searchBaseUrl.trim()) {
+          this.searchKey = '';
+        }
+        this.searchBaseUrl = value;
+        this.settingsResult = '';
+      }, false)
+      Column({ space: 5 }) {
+        Text('API Key').fontColor(MUTED).fontSize(13)
+        TextInput({ text: this.searchKey, placeholder: '搜索服务凭据' }).id('api-search-key')
+          .type(InputType.Password).showPasswordIcon(false).height(43).fontSize(15).backgroundColor(NOTE)
+          .onChange((value: string) => { this.searchKey = value; this.settingsResult = ''; })
+      }.alignItems(HorizontalAlign.Start).width('100%')
+    }
+    Text('搜索只发送卡片上显示的搜索词，不发送随记原文。搜索词和结果摘录会交给对话服务整理，可能产生费用。')
+      .fontSize(13).lineHeight(21).fontColor(MUTED)
+    Button(this.testingProvider ? '测试中…' : '测试搜索').id('care-test').height(42).fontSize(14)
+      .backgroundColor(SAGE).fontColor(MOSS).enabled(!this.testingProvider && !this.settingsBusy)
+      .onClick(() => { void this.testSearch(); })
+    Text('测试将联网搜索「露营」，不调用对话服务。').fontSize(12).fontColor(MUTED)
+  }
+
 
   aboutToAppear(): void {
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
@@ -78,6 +325,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.onPageHide();
     this.replyCancelled = true;
     this.app?.chat.cancelReply();
     this.app?.recognition.cancelRecording();
@@ -85,8 +333,17 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.panel === 'avatar') {
+      this.cancelAvatar();
+      return true;
+    }
     if (this.practiceVisible) {
       this.practiceBackRequest += 1;
+      return true;
+    }
+    if (this.panel === 'settings' && this.carePage) {
+      this.stopSearchTest();
+      this.openCarePage('');
       return true;
     }
     if (this.panel !== '') {
@@ -122,6 +379,13 @@ struct Index {
     } catch (_error) {
       this.feedback('暂时无法读取接口设置，可以先使用本地随记和回忆。');
     }
+    this.flow = new CareFlow(app.care, (view: CareView) => {
+      if (view.card.id !== this.careView.card.id || !view.card.kind) {
+        this.expandedCare = false;
+      }
+      this.careView = view;
+    });
+    this.refreshCare();
   }
 
   private feedback(message: string): void {
@@ -172,6 +436,10 @@ struct Index {
 
   private selectTab(next: number): void {
     const previous = this.tab;
+    if (next !== 0) {
+      this.flow?.cancel();
+    }
+    this.journalTarget = '';
     this.tab = next;
     this.closePanel();
     this.notice = '';
@@ -190,13 +458,19 @@ struct Index {
     if (this.panel === 'settings' && this.testingProvider && this.settingsTab === 2) {
       this.app?.speech.stopSpeaking();
     }
+    this.stopSearchTest();
     this.panel = '';
+    this.refreshCare();
   }
 
   private choosePartner(id: string): void {
     if (this.replying) {
       this.feedback('等回复结束或点暂停后再切换伙伴。');
       return;
+    }
+    if (this.partnerId !== id) {
+      this.flow?.clear();
+      this.attachedCare = '';
     }
     this.partnerId = id;
     this.sessionSearch = '';
@@ -216,6 +490,10 @@ struct Index {
     this.draft = '';
     this.attachedRecallId = '';
     this.attachedSharedMemory = '';
+    this.attachedCare = '';
+    if (id !== this.sessionId) {
+      this.flow?.clear();
+    }
     this.refreshSessions(id);
     this.selectTab(0);
   }
@@ -234,6 +512,7 @@ struct Index {
 
   private openPartnerEditor(id: string): void {
     const partner = this.partners.find((item: Partner) => item.id === id);
+    this.editPet = partner ? partner.petId : 1;
     this.partnerEditId = partner ? partner.id : '';
     this.partnerName = partner ? partner.name : '';
     this.partnerPrompt = partner ? partner.prompt : '';
@@ -245,9 +524,11 @@ struct Index {
       return;
     }
     try {
-      const partner = await this.app.conversations.savePartner(this.partnerEditId, this.partnerName.trim(), this.partnerPrompt.trim());
+      const partner = await this.app.conversations.savePartner(this.partnerEditId, this.partnerName.trim(), this.partnerPrompt.trim(), this.editPet);
       this.partners = this.app.conversations.getPartners();
-      this.choosePartner(partner.id);
+      if (this.partnerId !== partner.id) {
+        this.choosePartner(partner.id);
+      }
       this.panel = 'drawer';
       this.feedback('已保存伙伴');
     } catch (error) {
@@ -284,13 +565,17 @@ struct Index {
     this.canRetry = false;
     const draft: ChatDraft = {
       sessionId: this.sessionId, partnerId: this.partnerId, text: this.draft.trim(),
-      recallMomentId: this.attachedRecallId, sharedMemory: this.attachedSharedMemory
+      recallMomentId: this.attachedRecallId, sharedMemory: this.attachedSharedMemory, careQuote: this.attachedCare
     };
     try {
       const sent = await app.chat.saveDraft(draft);
       this.draft = '';
       this.attachedRecallId = '';
       this.attachedSharedMemory = '';
+      this.attachedCare = '';
+      if (this.careView.card.kind === 'greeting') {
+        this.flow?.clear();
+      }
       this.refreshSessions(sent.sessionId);
       if (await app.chat.rememberRequestedFact(draft.text, sent)) {
         this.feedback('已保存到本机记忆');
@@ -301,11 +586,12 @@ struct Index {
     } finally {
       this.replying = false;
       this.replyText = '';
+      this.refreshCare();
     }
   }
 
   private hasChatInput(): boolean {
-    return this.draft.trim() !== '' || this.attachedRecallId !== '' || this.attachedSharedMemory !== '';
+    return this.draft.trim() !== '' || this.attachedRecallId !== '' || this.attachedSharedMemory !== '' || this.attachedCare !== '';
   }
 
   private async generateReply(sent: Message): Promise<void> {
@@ -341,6 +627,7 @@ struct Index {
     } finally {
       this.replying = false;
       this.replyText = '';
+      this.refreshCare();
     }
   }
 
@@ -374,10 +661,23 @@ struct Index {
   }
 
   private openSettings(): void {
+    this.flow?.cancel();
+    this.carePrefs = this.app?.care.preferences() ?? new CarePreferences();
+    this.carePage = '';
+    this.searchProvider = this.config.searchProvider ?? 'so';
+    this.searchBaseUrl = this.config.searchBaseUrl || searchEndpoint(this.searchProvider);
+    this.searchKey = this.config.searchKey ?? '';
     this.settingsResult = '';
     this.chatBaseUrl = this.config.chatBaseUrl;
     this.chatKey = this.config.chatKey;
     this.chatModel = this.config.chatModel;
+    this.thinkingEnabled = this.config.thinkingEnabled === true;
+    this.thinkingEffort = normalizeEffort(this.config.thinkingEffort);
+    this.rollingSummaryEnabled = this.config.rollingSummaryEnabled === true;
+    this.embeddingsEnabled = this.config.embeddingsEnabled === true;
+    this.embeddingsBaseUrl = this.config.embeddingsBaseUrl ?? '';
+    this.embeddingsModel = this.config.embeddingsModel ?? '';
+    this.embeddingsKey = this.config.embeddingsKey ?? '';
     this.asrBaseUrl = this.config.asrBaseUrl;
     this.asrKey = this.config.asrKey;
     this.asrModel = this.config.asrModel;
@@ -416,19 +716,26 @@ struct Index {
     const volc = this.ttsProvider === 'volcengine';
     return {
       chatBaseUrl: this.chatBaseUrl.trim(), chatKey: this.chatKey.trim(), chatModel: this.chatModel.trim(),
+      thinkingEnabled: this.thinkingEnabled, thinkingEffort: this.thinkingEffort,
       asrBaseUrl: this.asrBaseUrl.trim(), asrKey: this.asrKey.trim(), asrModel: this.asrModel.trim(),
       ttsBaseUrl: this.ttsBaseUrl.trim(), ttsKey: this.ttsKey.trim(),
       ttsModel: this.ttsModel.trim() || (volc ? VOLC_TTS_RESOURCE : ''),
       ttsVoice: this.ttsVoice.trim() || (volc ? VOLC_TTS_VOICE : ''),
+      searchProvider: this.searchProvider, searchKey: this.searchKey.trim(), searchBaseUrl: this.searchBaseUrl.trim(),
+      rollingSummaryEnabled: this.rollingSummaryEnabled, embeddingsEnabled: this.embeddingsEnabled,
+      embeddingsBaseUrl: this.embeddingsBaseUrl.trim(), embeddingsModel: this.embeddingsModel.trim(),
+      embeddingsKey: this.embeddingsKey.trim(),
       ttsProvider: this.ttsProvider
     };
   }
 
   private async testEditedProvider(): Promise<void> {
-    if (!this.app || this.testingProvider || this.replying || this.settingsTab === 1) {
+    if (!this.app || this.testingProvider || this.replying ||
+      (this.settingsTab !== 0 && this.settingsTab !== 2 && this.settingsTab !== 4)) {
       return;
     }
     const isChat = this.settingsTab === 0;
+    const isEmbeddings = this.settingsTab === 4;
     const config = this.editedConfig();
     this.settingsResult = '';
     if (isChat && (!config.chatBaseUrl || !config.chatModel || (isOfficialDeepSeek(config.chatBaseUrl) && !config.chatKey))) {
@@ -439,15 +746,18 @@ struct Index {
     try {
       if (isChat) {
         await this.app.chat.testChat(config);
+      } else if (isEmbeddings) {
+        await this.app.embeddings.embed(config, ['随伴接口测试']);
       } else {
         await this.app.speech.speak(config, '你好，我是随伴。');
       }
       if (this.panel === 'settings') {
-        this.settingsResult = isChat ? '对话连接成功' : '朗读试听完成';
+        this.settingsResult = isChat ? '对话连接成功' : (isEmbeddings ? '向量连接成功' : '朗读试听完成');
       }
     } catch (error) {
       if (this.panel === 'settings') {
-        this.settingsResult = errorText(error as Error, isChat ? '对话连接失败。' : '朗读试听失败。');
+        this.settingsResult = errorText(error as Error, isChat ? '对话连接失败。' :
+          (isEmbeddings ? '向量连接失败。' : '朗读试听失败。'));
       }
     } finally {
       this.testingProvider = false;
@@ -463,12 +773,35 @@ struct Index {
       this.feedback('API 地址需填写完整的 HTTPS 或 HTTP 地址。');
       return;
     }
+    if (this.searchKey && !searchConfigured(config)) {
+      this.settingsResult = '请检查搜索服务的 HTTPS 地址。';
+      return;
+    }
+    if (config.embeddingsEnabled && (!config.embeddingsBaseUrl || !this.urlValid(config.embeddingsBaseUrl) ||
+      !config.embeddingsModel)) {
+      this.settingsResult = '请填写向量服务地址和模型。';
+      return;
+    }
     this.settingsBusy = true;
     try {
       await this.app.settings.saveConfig(config);
+      const changed = this.config.searchProvider !== config.searchProvider ||
+        this.config.searchBaseUrl !== config.searchBaseUrl || this.config.searchKey !== config.searchKey ||
+        this.config.chatBaseUrl !== config.chatBaseUrl || this.config.chatModel !== config.chatModel ||
+        this.config.chatKey !== config.chatKey;
       this.config = config;
+      this.app.care.savePreferences(this.carePrefs);
+      if (this.careView.card.kind === 'interest' && (this.carePrefs.mode === 'off' || !chatConfigured(config) ||
+        !searchConfigured(config))) {
+        this.flow?.clear();
+      }
       this.panel = '';
-      this.feedback('已保存接口设置');
+      this.refreshCare();
+      if (this.careView.card.kind === 'interest' && changed && this.careView.stage !== 'result' &&
+        this.careView.stage !== 'digest' && this.careView.stage !== 'searching' && this.careView.stage !== 'sorting') {
+        this.changeQuery(this.careView.card.query);
+      }
+      this.feedback('已保存设置');
     } catch (error) {
       this.feedback('设置保存失败，请重试。');
     } finally {
@@ -579,6 +912,7 @@ struct Index {
 
   private chatAbout(item: Moment): void {
     this.attachedSharedMemory = '';
+    this.attachedCare = '';
     this.attachedRecallId = item.id;
     this.selectTab(0);
   }
@@ -591,14 +925,52 @@ struct Index {
   private attachSharedMemory(): void {
     if (this.sharedMemoryPreview !== '') {
       this.attachedRecallId = '';
+      this.attachedCare = '';
       this.attachedSharedMemory = this.sharedMemoryPreview;
       this.selectTab(0);
     }
   }
 
-  @Builder
-  disc(diameter: number, cool: boolean = false) {
-    PartnerAvatar({ diameter, cool })
+  private activePet(): number {
+    return this.partners.find((p: Partner) => p.id === this.partnerId)?.petId ?? 0;
+  }
+
+  private openAvatar(): void {
+    if (!this.ready || this.savingPet) {
+      return;
+    }
+    this.petReturn = this.panel;
+    this.petError = '';
+    this.panel = 'avatar';
+  }
+
+  private cancelAvatar(): void {
+    if (!this.savingPet) {
+      this.panel = this.petReturn;
+    }
+  }
+
+  private async saveAvatar(index: number): Promise<void> {
+    const current = this.partners.find((p: Partner) => p.id === this.partnerId);
+    if (!this.app || !current || this.savingPet) {
+      return;
+    }
+    if (this.replying) {
+      this.petError = '等回复结束后再保存头像。';
+      return;
+    }
+    this.savingPet = true;
+    try {
+      if (current.petId !== index) {
+        await this.app.conversations.savePartner(current.id, current.name, current.prompt, index);
+        this.partners = this.app.conversations.getPartners();
+      }
+      this.panel = '';
+    } catch (error) {
+      this.petError = '头像保存失败，请重试。';
+    } finally {
+      this.savingPet = false;
+    }
   }
 
   @Builder
@@ -619,10 +991,11 @@ struct Index {
       Row() {
         this.topButton('≡', 'drawer-open', () => { this.panel = 'drawer'; })
         Row({ space: 8 }) {
-          this.disc(35, this.partnerId !== '' && this.partnerId !== 'he')
+          PartnerAvatar({ diameter: 35, petId: this.activePet() })
           Text(this.partnerTitle()).fontSize(17).lineHeight(25).fontColor(INK).fontWeight(FontWeight.Medium)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).justifyContent(FlexAlign.Center)
+          .id('header-avatar').height(48).accessibilityText('更换头像').onClick(() => this.openAvatar())
         this.topButton('···', 'settings-open', () => { this.openSettings(); })
       }.height(68).padding({ left: 14, right: 14 }).width('100%')
     } else {
@@ -657,7 +1030,7 @@ struct Index {
       Row() {
         this.tabItem('陪伴', $r('app.media.icon_chat'), $r('app.media.icon_chat_active'), 0, 'tab-chat')
         this.tabItem('随记', $r('app.media.icon_edit'), $r('app.media.icon_edit_active'), 1, 'tab-journal')
-        this.tabItem('回忆', $r('app.media.icon_photo'), $r('app.media.icon_photo'), 2, 'tab-recall')
+        this.tabItem('回忆', $r('app.media.icon_photo'), $r('app.media.icon_photo_active'), 2, 'tab-recall')
       }.width('100%').padding({ top: 3 })
     }.width('100%').backgroundColor(PAPER)
   }
@@ -705,17 +1078,123 @@ struct Index {
   }
 
   @Builder
+  effortChoice(label: string, value: string) {
+    Text(label).id('thinking-' + value).fontSize(14).height(38).layoutWeight(1).textAlign(TextAlign.Center)
+      .fontWeight(this.thinkingEffort === value ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(this.thinkingEffort === value ? WHITE : MUTED)
+      .backgroundColor(this.thinkingEffort === value ? MOSS : Color.Transparent).borderRadius(11)
+      .accessibilityText(label + (this.thinkingEffort === value ? '，已选中' : ''))
+      .onClick(() => {
+        this.thinkingEffort = value;
+        this.settingsResult = '';
+      })
+  }
+
+  @Builder
+  thinkingSettings() {
+    Column({ space: 9 }) {
+      Row() {
+        Text('深度思考').fontSize(16).fontWeight(FontWeight.Medium).fontColor(INK)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.thinkingEnabled }).id('thinking-enabled')
+          .selectedColor(MOSS).accessibilityText('深度思考')
+          .onChange((enabled: boolean) => {
+            this.thinkingEnabled = enabled;
+            this.settingsResult = '';
+          })
+      }.width('100%')
+      if (this.thinkingEnabled) {
+        Text('思考强度').fontSize(13).fontColor(MUTED)
+        Row() {
+          this.effortChoice('低', 'low')
+          this.effortChoice('高', 'high')
+          this.effortChoice('最高', 'max')
+        }.width('100%').padding(4).borderRadius(14).backgroundColor(NOTE)
+        Text('强度越高，回复可能越慢，费用也可能增加。').fontSize(12).fontColor(MUTED).lineHeight(18)
+      }
+      Divider().color(LINE)
+    }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.settingsBusy && !this.testingProvider)
+  }
+
+  @Builder
+  memorySettings() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('滚动摘要').fontSize(16).fontColor(INK)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.rollingSummaryEnabled }).id('memory-rolling-summary')
+          .selectedColor(MOSS).onChange((enabled: boolean) => { this.rollingSummaryEnabled = enabled; })
+      }.width('100%')
+      Text('将较早的用户消息交给对话模型归纳，摘要保存在本机。').fontSize(13).fontColor(MUTED)
+      Divider().color(LINE)
+      Row() {
+        Text('语义向量服务').fontSize(16).fontColor(INK)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.embeddingsEnabled }).id('memory-embeddings')
+          .selectedColor(MOSS).onChange((enabled: boolean) => {
+            this.embeddingsEnabled = enabled;
+            this.settingsResult = '';
+          })
+      }.width('100%')
+      if (this.embeddingsEnabled) {
+        Text('将本轮问题和最多 8 条待索引的文字发送给此服务。向量索引保存在本机。').fontSize(13).fontColor(MUTED)
+        this.field('向量 API 地址', '兼容 /embeddings 的地址', this.embeddingsBaseUrl, 'api-embeddings-base',
+          (value: string) => { this.embeddingsBaseUrl = value; }, false)
+        this.field('向量模型', '服务商提供的模型名', this.embeddingsModel, 'api-embeddings-model',
+          (value: string) => { this.embeddingsModel = value; }, false)
+        this.field('API Key（可选）', '向量服务凭据', this.embeddingsKey, 'api-embeddings-key',
+          (value: string) => { this.embeddingsKey = value; }, true)
+      } else {
+        Text('当前使用本机检索。').fontSize(13).fontColor(MUTED)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.settingsBusy && !this.testingProvider)
+  }
+
+  @Builder
   settings() {
     Column({ space: 12 }) {
-      this.panelTitle('设置', () => { this.closePanel(); })
+      if (this.carePage) {
+        Row() {
+          Text('‹').id('care-back').width(42).height(44).fontSize(30).fontColor(MOSS).accessibilityText('返回关怀')
+            .onClick(() => { this.stopSearchTest(); this.openCarePage(''); })
+          Text(this.carePage === 'topics' ? '话题管理' : '搜索服务').fontSize(22).fontColor(INK).fontWeight(FontWeight.Medium)
+        }.width('100%')
+      } else {
+        this.panelTitle('设置', () => { this.closePanel(); })
       Row({ space: 6 }) {
         this.settingsChoice('对话', 0, 'settings-chat')
         this.settingsChoice('语音转文字', 1, 'settings-asr')
         this.settingsChoice('朗读', 2, 'settings-tts')
+        this.settingsChoice('关怀', 3, 'settings-care')
+        this.settingsChoice('记忆', 4, 'settings-memory')
       }.width('100%')
+      }
       Scroll() {
         Column({ space: 13 }) {
-          if (this.settingsTab === 0) {
+          if (this.settingsTab === 3) {
+            if (this.carePage === 'topics') {
+              TopicList({
+                topics: this.careTopics,
+                onSource: (id: string) => { this.selectTab(1); this.journalTarget = id; },
+                onChangeTopic: (topic: CareTopic, remove: boolean) => { this.changeTopic(topic, remove); }
+              })
+            } else if (this.carePage === 'service') {
+              this.searchSettings()
+            } else {
+              CareSettings({
+                prefs: $carePrefs, ready: chatConfigured(this.editedConfig()), configured: searchConfigured(this.editedConfig()),
+                provider: searchName(this.searchProvider),
+                used: this.app?.care.usedToday() ?? 0,
+                onOpen: (page: string) => { this.openCarePage(page); },
+                onDisable: () => { this.flow?.clear(); }
+              })
+            }
+          } else if (this.settingsTab === 4) {
+            this.memorySettings()
+          } else if (this.settingsTab === 0) {
+            if (supportsThinking(this.chatBaseUrl, this.chatModel)) {
+              this.thinkingSettings()
+            }
             Button('用 DeepSeek', { type: ButtonType.Capsule }).id('chat-preset-deepseek')
               .height(34).fontSize(13).fontColor(MOSS).backgroundColor(SAGE)
               .onClick(() => { this.applyDeepSeekPreset(); })
@@ -743,10 +1222,12 @@ struct Index {
               this.field('音色', '填写服务商提供的音色名', this.ttsVoice, 'api-tts-voice', (value: string) => { this.ttsVoice = value; }, false)
             }
           }
+          if (this.settingsTab < 3) {
           Text(this.settingsTab === 1 ? '语音发送给转写服务，随记只保存文字。' :
             (this.settingsTab === 0 ? '对话会把相关记忆一起发给模型。记忆保存在本机。' :
               '朗读时将当前回复发给语音服务。'))
             .fontSize(12).lineHeight(18).fontColor(MUTED).padding({ top: 3, bottom: 4 })
+          }
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 8 })
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
       if (this.settingsResult !== '') {
@@ -754,18 +1235,20 @@ struct Index {
           .width('100%').textAlign(TextAlign.Center)
       }
       Row({ space: 10 }) {
-        if (this.settingsTab !== 1) {
-          Button(this.testingProvider ? '请稍候…' : (this.settingsTab === 0 ? '测试连接' : '试听'),
+        if (this.settingsTab === 0 || this.settingsTab === 2 || (this.settingsTab === 4 && this.embeddingsEnabled)) {
+          Button(this.testingProvider ? '请稍候…' : (this.settingsTab === 2 ? '试听' : '测试连接'),
             { type: ButtonType.Capsule }).id('settings-test').height(46).fontSize(15)
             .fontColor(MOSS).backgroundColor(SAGE).layoutWeight(1)
             .enabled(this.ready && !this.settingsBusy && !this.testingProvider && !this.replying)
             .onClick(() => { void this.testEditedProvider(); })
         }
-        Blank()
-        Button('保存设置', { type: ButtonType.Capsule }).id('settings-save').filledAction()
+        if (this.settingsTab !== 3) {
+          Blank()
+        }
+        Button('保存设置', { type: ButtonType.Capsule }).id('settings-save').filledAction().layoutWeight(1)
           .enabled(this.ready && !this.settingsBusy && !this.testingProvider).onClick(() => { void this.saveSettings(); })
       }.width('100%')
-    }.width('100%').height('76%').alignItems(HorizontalAlign.Start).padding({ left: 21, right: 21, top: 12, bottom: 16 })
+    }.width('100%').height(this.settingsTab >= 3 || this.settingsTab === 0 ? '91%' : '76%').alignItems(HorizontalAlign.Start).padding({ left: 21, right: 21, top: 12, bottom: 16 })
       .backgroundColor(WHITE).borderRadius({ topLeft: 24, topRight: 24 })
   }
 
@@ -778,9 +1261,11 @@ struct Index {
       }.width('100%').height(52).margin({ left: -8 })
       Scroll() {
         Column({ space: 19 }) {
-          Row() {
-            this.disc(74, this.partnerEditId !== 'he')
-          }.width('100%').justifyContent(FlexAlign.Center).padding({ top: 11, bottom: 12 })
+          PetScene({ petId: this.editPet })
+          Column({ space: 8 }) {
+            Text('头像').fontColor(INK).fontSize(14)
+            PetOptions({ petId: this.editPet, compact: true, onSelect: (index: number) => { this.editPet = index; } })
+          }.width('100%').alignItems(HorizontalAlign.Start)
           this.field('名字', '给伙伴取个名字', this.partnerName, 'partner-name', (value: string) => { this.partnerName = value; }, false)
           Column({ space: 7 }) {
             Text('说话风格').fontColor(MUTED).fontSize(13).margin({ left: 3 })
@@ -855,8 +1340,20 @@ struct Index {
       Column() {
         this.header()
         if (this.tab === 0) {
+          if (this.careView.card.kind !== '') {
+            CareCard({
+              card: this.careView.card, petId: this.activePet(), partner: this.partnerTitle(),
+              folded: this.hasChatInput() && !this.expandedCare, stage: this.careView.stage,
+              summary: this.careView.summary, sources: this.careView.sources,
+              searchAllowed: this.careView.searchAllowed || this.careView.stage === 'digest',
+              onAction: (action: string) => { this.handleCare(action); },
+              onEdit: (value: string): boolean => this.changeQuery(value)
+            })
+          }
           ChatScreen({
-            messages: this.messages, moments: this.moments, coolAvatar: this.partnerId !== '' && this.partnerId !== 'he',
+            attachedCare: this.attachedCare, onClearCare: () => { this.attachedCare = ''; },
+            messages: this.messages, moments: this.moments, petId: this.activePet(), partner: this.partnerTitle(),
+            hasCare: this.careView.card.kind !== '', onAvatar: () => this.openAvatar(),
             ready: this.ready, replying: this.replying, replyText: this.replyText, canRetry: this.canRetry,
             readingMessage: this.readingMessage, attachedRecallId: this.attachedRecallId,
             attachedSharedMemory: this.attachedSharedMemory, draft: this.draft, canSend: this.hasChatInput(),
@@ -868,13 +1365,13 @@ struct Index {
             onRead: (item: Message) => { void this.readMessage(item); },
             onRetry: () => { void this.retryChat(); },
             onCapture: () => { this.selectTab(1); this.openCapture(); },
-            onDraftChange: (text: string) => { this.draft = text; },
+            onDraftChange: (text: string) => { this.draft = text; this.expandedCare = false; },
             onSend: () => { void this.sendChat(); },
             onVoice: () => { this.openChatVoice(); },
             onStop: () => { this.replyCancelled = true; this.app?.chat.cancelReply(); }
           }).layoutWeight(1).width('100%')
         } else if (this.tab === 1) {
-          JournalScreen({ moments: this.moments, onAdd: () => { this.openCapture(); } }).layoutWeight(1).width('100%')
+          JournalScreen({ targetId: this.journalTarget, moments: this.moments, onAdd: () => { this.openCapture(); } }).layoutWeight(1).width('100%')
         } else {
           RecallScreen({
             recallItems: this.recallItems, canShuffle: this.moments.length > 1,
@@ -892,19 +1389,21 @@ struct Index {
         .visibility(this.practiceVisible ? Visibility.Hidden : Visibility.Visible)
       if (this.panel !== '') {
         Stack({ alignContent: this.panel === 'drawer' ? Alignment.TopStart : Alignment.Bottom }) {
-          Column().width('100%').height('100%').backgroundColor('#420B1C13')
+          Column().width('100%').height('100%').backgroundColor('#42443642')
             .onClick(() => { this.closePanel(); })
           if (this.panel === 'drawer') {
             PartnerDrawer({
               partners: this.partners, sessions: this.sessionList(), activePartnerId: this.partnerId,
               activeSessionId: this.sessionId, search: this.sessionSearch, canCreateSession: this.ready && !this.replying,
               onClose: () => { this.closePanel(); },
+              onAvatar: () => this.openAvatar(),
               onSelectPartner: (id: string) => { this.choosePartner(id); if (this.partnerId === id) { this.closePanel(); } },
               onEditPartner: (id: string) => { this.openPartnerEditor(id); },
               onCreateSession: () => { void this.newSession(); },
               onOpenPractice: () => {
                 this.getUIContext().getFocusController().clearFocus();
                 this.panel = '';
+                this.flow?.cancel();
                 this.practiceVisible = true;
               },
               onSearchChange: (text: string) => { this.sessionSearch = text; },
@@ -912,6 +1411,11 @@ struct Index {
             }).width('78%').constraintSize({ maxWidth: 330 }).height('100%')
           } else if (this.panel === 'settings') {
             this.settings()
+          } else if (this.panel === 'avatar') {
+            PetPicker({
+              petId: this.activePet(), partner: this.partnerTitle(), saving: this.savingPet, error: this.petError,
+              onClose: () => this.cancelAvatar(), onSave: (index: number) => { void this.saveAvatar(index); }
+            })
           } else if (this.panel === 'partner') {
             this.editorPartner()
           } else if (this.panel === 'capture') {

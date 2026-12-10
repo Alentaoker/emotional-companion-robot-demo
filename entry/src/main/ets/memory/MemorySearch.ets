@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MMR reranking adapted from BaiShou, Copyright (C) 2026 郑州市金水区狐信网络科技工作室 (Foxletters).
 // https://github.com/foxletters-hq/BaiShou/blob/931a6e8c9269be5dec380413f70b9310ed9b2d23/packages/ai/src/rag/search-rerank.util.ts
+import type { MemoryVectorIndex, MemoryVectorMatch, SemanticMemoryVectors } from './VectorSearch';
+import { rankSemanticVectors } from './VectorSearch';
 
 export interface MemorySearchEntry {
   id: string;
@@ -8,6 +10,12 @@ export interface MemorySearchEntry {
   sourceId: string;
   createdAt: number;
   kind: string;
+}
+
+export interface MemorySearchSignals {
+  vectorIndex?: MemoryVectorIndex;
+  semantic?: SemanticMemoryVectors;
+  relatedIds?: Set<string>;
 }
 
 interface TermMatch {
@@ -39,6 +47,9 @@ const BM25_K = 1.2;
 const BM25_B = 0.75;
 const MMR_RELEVANCE = 0.75;
 const NEAR_DUPLICATE = 0.82;
+const MIN_RELATIVE_SCORE = 0.18;
+const RRF_K = 60;
+const GRAPH_BOOST = 1.08;
 const COMMON_QUERY_PHRASES =
   /(?:你还记得|还记不记得|还记得|想不起来|想知道|能不能|帮我想想|能帮我|请告诉我|告诉我|我想起|我想|我觉得|跟我说|说过|记住|记得|知道|什么|怎么|哪个|哪些|为什么|是不是|是什么|有没有|有点|一下|这个|那个|一个|还是|已经|现在|最近|今天|昨天|前天|明天|之前|以前|当时|时候|刚刚|自己|我们|我的|你的|真的|感觉|好像|然后|这样|那样|可以|想问|说说)/g;
 const ENGLISH_STOP_WORDS = new Set<string>([
@@ -139,6 +150,11 @@ function excerpt(text: string, around: number): string {
   return (start > 0 ? '…' : '') + visible + (end < text.length ? '…' : '');
 }
 
+function includeExcerpt(entry: MemorySearchEntry, anchor: number): MemorySearchEntry {
+  return { id: entry.id, text: excerpt(entry.text, anchor), sourceId: entry.sourceId, createdAt: entry.createdAt,
+    kind: entry.kind };
+}
+
 function scoreDocument(document: DocumentMatch, weights: Map<string, number>,
   averageLength: number): ScoredEntry {
   let score = 0;
@@ -153,13 +169,7 @@ function scoreDocument(document: DocumentMatch, weights: Map<string, number>,
       anchor = hit.position;
     }
   });
-  const entry: MemorySearchEntry = {
-    id: document.entry.id,
-    text: excerpt(document.entry.text, anchor),
-    sourceId: document.entry.sourceId,
-    createdAt: document.entry.createdAt,
-    kind: document.entry.kind
-  };
+  const entry = includeExcerpt(document.entry, anchor);
   return { entry, score: score * (entry.kind === 'explicit' ? 1.24 : 1) };
 }
 
@@ -189,15 +199,21 @@ function jaccard(left: Set<string>, right: Set<string>): number {
   return union > 0 ? intersection / union : 0;
 }
 
+function relativeRank(left: ScoredEntry, right: ScoredEntry): number {
+  return right.score - left.score || right.entry.createdAt - left.entry.createdAt || left.entry.id.localeCompare(right.entry.id);
+}
+
 function rerank(candidates: ScoredEntry[], limit: number): MemorySearchEntry[] {
-  candidates.sort((left: ScoredEntry, right: ScoredEntry): number =>
-    right.score - left.score || right.entry.createdAt - left.entry.createdAt || left.entry.id.localeCompare(right.entry.id));
+  if (candidates.length === 0) {
+    return [];
+  }
+  candidates.sort(relativeRank);
   const bestScore = candidates[0].score;
   const pool: RankedEntry[] = [];
   const seenSources = new Set<string>();
   const examined = Math.max(30, limit * 4);
   for (const candidate of candidates) {
-    if (candidate.score < bestScore * 0.18 || pool.length >= examined) {
+    if (candidate.score < bestScore * MIN_RELATIVE_SCORE || pool.length >= examined) {
       break;
     }
     const source = candidate.entry.sourceId.trim() || candidate.entry.id;
@@ -238,12 +254,7 @@ function rerank(candidates: ScoredEntry[], limit: number): MemorySearchEntry[] {
   return selected;
 }
 
-export function searchMemory(query: string, entries: MemorySearchEntry[], limit: number): MemorySearchEntry[] {
-  const count = Math.trunc(limit);
-  if (!Number.isFinite(count) || count < 1 || entries.length === 0) {
-    return [];
-  }
-  const terms = queryTerms(query);
+function lexicalCandidates(terms: Map<string, number>, entries: MemorySearchEntry[]): ScoredEntry[] {
   if (terms.size === 0) {
     return [];
   }
@@ -277,6 +288,71 @@ export function searchMemory(query: string, entries: MemorySearchEntry[], limit:
     weights.set(term, idf * (terms.get(term) ?? 0));
   });
   const averageLength = totalLength / documentCount;
-  return rerank(matched.map((document: DocumentMatch): ScoredEntry =>
-    scoreDocument(document, weights, averageLength)), count);
+  return matched.map((document: DocumentMatch): ScoredEntry => scoreDocument(document, weights, averageLength));
+}
+
+function addVectorRank(mixed: Map<string, ScoredEntry>, sources: Map<string, MemorySearchEntry>,
+  matches: MemoryVectorMatch[], weight: number): void {
+  matches.forEach((match: MemoryVectorMatch, index: number): void => {
+    const score = weight / (RRF_K + index + 1);
+    const old = mixed.get(match.id);
+    if (old) {
+      old.score += score;
+    } else {
+      const entry = sources.get(match.id);
+      if (entry) {
+        mixed.set(match.id, { entry: includeExcerpt(entry, match.anchor), score });
+      }
+    }
+  });
+}
+
+// Reciprocal rank fusion follows BaiShou's independent lexical and vector rankings.
+// https://github.com/foxletters-hq/BaiShou/blob/931a6e8c9269be5dec380413f70b9310ed9b2d23/packages/ai/src/rag/hybrid-search.ts
+function fuseRanks(lexical: ScoredEntry[], local: MemoryVectorMatch[], semantic: MemoryVectorMatch[],
+  entries: MemorySearchEntry[], limit: number): ScoredEntry[] {
+  if (local.length === 0 && semantic.length === 0) {
+    return lexical;
+  }
+  const mixed = new Map<string, ScoredEntry>();
+  const sources = new Map<string, MemorySearchEntry>();
+  for (const entry of entries) {
+    sources.set(entry.id, entry);
+  }
+  lexical.sort(relativeRank);
+  const lexicalWeight = semantic.length > 0 ? 0.35 : 0.70;
+  const bestLexical = lexical[0]?.score ?? 0;
+  for (let index = 0; index < Math.min(lexical.length, limit); index++) {
+    const candidate = lexical[index];
+    if (candidate.score < bestLexical * MIN_RELATIVE_SCORE) {
+      break;
+    }
+    mixed.set(candidate.entry.id, { entry: candidate.entry, score: lexicalWeight / (RRF_K + index + 1) });
+  }
+  addVectorRank(mixed, sources, local, semantic.length > 0 ? 0.12 : 0.30);
+  addVectorRank(mixed, sources, semantic, 0.65);
+  return Array.from(mixed.values());
+}
+
+export function searchMemory(query: string, entries: MemorySearchEntry[], limit: number,
+  signals?: MemorySearchSignals): MemorySearchEntry[] {
+  const count = Math.trunc(limit);
+  if (!Number.isFinite(count) || count < 1 || entries.length === 0 || query.trim() === '') {
+    return [];
+  }
+  const terms = queryTerms(query);
+  const lexical = lexicalCandidates(terms, entries);
+  if (signals === undefined) {
+    return rerank(lexical, count);
+  }
+  const oversample = Math.min(200, Math.max(30, count * 4));
+  const local = signals.vectorIndex?.rank(terms, entries, oversample) ?? [];
+  const semantic = signals.semantic ? rankSemanticVectors(signals.semantic, entries, oversample) : [];
+  const candidates = fuseRanks(lexical, local, semantic, entries, oversample);
+  for (const candidate of candidates) {
+    if (signals.relatedIds?.has(candidate.entry.id)) {
+      candidate.score *= GRAPH_BOOST;
+    }
+  }
+  return rerank(candidates, count);
 }

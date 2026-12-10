@@ -2,6 +2,7 @@ export interface Partner {
   id: string;
   name: string;
   prompt: string;
+  petId: number;
 }
 
 export interface Session {
@@ -19,6 +20,7 @@ export interface Message {
   createdAt: number;
   recallMomentId?: string;
   sharedMemoryText?: string;
+  careQuote?: string;
 }
 
 export interface Moment {

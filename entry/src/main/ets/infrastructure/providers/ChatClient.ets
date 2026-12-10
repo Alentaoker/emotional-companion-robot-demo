@@ -3,7 +3,7 @@ import { http } from '@kit.NetworkKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import type { ChatGateway } from '../../application/ConversationPorts';
 import type { ApiConfig, PromptMessage } from '../../models/ProviderConfig';
-import { isOfficialDeepSeek } from '../../models/ProviderConfig';
+import { applyThinking, isDeepSeekFlash, isOfficialDeepSeek, ThinkingParameters } from '../../models/ProviderConfig';
 import { CONNECT_TIMEOUT, READ_TIMEOUT, assertSuccess, closeSession, createDirectSession, endpoint, headers,
   requireModel } from './ProviderHttp';
 
@@ -37,24 +37,15 @@ interface ChatRequestMessage {
   content: string | ChatContentPart[];
 }
 
-interface ChatRequestBody {
+interface ChatRequestBody extends ThinkingParameters {
   model: string;
   messages: ChatRequestMessage[];
   stream: boolean;
   max_tokens?: number;
-  thinking?: DeepSeekThinking;
-}
-
-interface DeepSeekThinking {
-  type: string;
 }
 
 const MAX_CHAT_BYTES = 4 * 1024 * 1024;
 const MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
-
-function isDeepSeekFlash(model: string): boolean {
-  return model === 'deepseek-flash' || model === 'deepseek-v4-flash' || model === 'deepseek-v4-flash-vision-exp';
-}
 
 export function checkChatImageSupport(baseUrl: string, rawModel: string): void {
   const url = endpoint(baseUrl, '/chat/completions', '对话');
@@ -83,8 +74,7 @@ function checkChatImageDataUrl(dataUrl: string): void {
   }
 }
 
-function chatPayload(url: string, model: string, messages: PromptMessage[], stream: boolean,
-  maxTokens?: number): ChatRequestBody {
+function chatPayload(config: ApiConfig, url: string, model: string, messages: PromptMessage[], stream: boolean): ChatRequestBody {
   const requestMessages = messages.map((message: PromptMessage, index: number): ChatRequestMessage => {
     const imageUrl = message.imageDataUrl;
     if (imageUrl === undefined) {
@@ -103,11 +93,10 @@ function chatPayload(url: string, model: string, messages: PromptMessage[], stre
     return { role: message.role, content: parts };
   });
   const payload: ChatRequestBody = { model: model, messages: requestMessages, stream: stream };
-  if (isOfficialDeepSeek(url) && (isDeepSeekFlash(model) || model === 'deepseek-v4-pro')) {
-    payload.thinking = { type: 'disabled' };
-  }
-  if (maxTokens !== undefined) {
-    payload.max_tokens = maxTokens;
+  applyThinking(payload, config);
+  if (!stream) {
+    // The connection probe must leave room for reasoning before the final OK.
+    payload.max_tokens = payload.thinking?.type === 'enabled' ? 1024 : 16;
   }
   return payload;
 }
@@ -223,7 +212,7 @@ export class ChatClient implements ChatGateway {
   async chat(config: ApiConfig, messages: PromptMessage[], onDelta: (text: string) => void): Promise<string> {
     const url = endpoint(config.chatBaseUrl, '/chat/completions', '对话');
     const model = requireModel(config.chatModel, '对话');
-    const payload = chatPayload(url, model, messages, true);
+    const payload = chatPayload(config, url, model, messages, true);
     this.cancelChat();
     if (messages[messages.length - 1]?.imageDataUrl !== undefined) {
       return this.chatWithImage(url, config.chatKey, payload, onDelta);
@@ -378,9 +367,24 @@ export class ChatClient implements ChatGateway {
   }
 
   async testChat(config: ApiConfig): Promise<void> {
+    await this.complete(config, [{ role: 'user', content: '请只回复 OK。' }]);
+  }
+
+  summarizeMemory(config: ApiConfig, messages: PromptMessage[]): Promise<string> {
+    return this.complete(config, messages, 1000);
+  }
+
+  private async complete(config: ApiConfig, messages: PromptMessage[], summaryTokenLimit?: number): Promise<string> {
     const url = endpoint(config.chatBaseUrl, '/chat/completions', '对话');
     const model = requireModel(config.chatModel, '对话');
-    const payload = chatPayload(url, model, [{ role: 'user', content: '请只回复 OK。' }], false, 16);
+    const payload = chatPayload(config, url, model, messages, false);
+    if (summaryTokenLimit !== undefined) {
+      payload.max_tokens = summaryTokenLimit;
+      if (payload.thinking) {
+        payload.thinking.type = 'disabled';
+        payload.reasoning_effort = undefined;
+      }
+    }
     const request = new rcp.Request(url, 'POST', headers(config.chatKey, 'application/json', 'application/json'),
       JSON.stringify(payload));
     const session = createDirectSession(url);
@@ -398,6 +402,6 @@ export class ChatClient implements ChatGateway {
       throw new Error('对话 API 没有返回可显示的内容。');
     }
     reply.push(response.body);
-    reply.finish();
+    return reply.finish();
   }
 }

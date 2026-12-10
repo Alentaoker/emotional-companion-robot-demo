@@ -1,7 +1,7 @@
 <svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="21" height="21" viewBox="0 0 21 21" fill="none" xmlns="http://www.w3.org/2000/svg">
 <g id="photo">
-<path id="Vector" d="M4.375 2.625H16.625C17.5915 2.625 18.375 3.4085 18.375 4.375V16.625C18.375 17.5915 17.5915 18.375 16.625 18.375H4.375C3.4085 18.375 2.625 17.5915 2.625 16.625V4.375C2.625 3.4085 3.4085 2.625 4.375 2.625Z" stroke-width="1.4875" stroke-linecap="round" stroke-linejoin="round" stroke="#3F6553"/>
-<path id="Vector_2" d="M9.625 7.875C9.625 8.8415 8.8415 9.625 7.875 9.625C6.9085 9.625 6.125 8.8415 6.125 7.875C6.125 6.9085 6.9085 6.125 7.875 6.125C8.8415 6.125 9.625 6.9085 9.625 7.875Z" stroke-width="1.4875" stroke-linecap="round" stroke-linejoin="round" stroke="#3F6553"/>
-<path id="Vector_3" d="M18.375 13.125L15.6747 10.4247C15.3466 10.0967 14.9015 9.91237 14.4375 9.91237C13.9735 9.91237 13.5284 10.0967 13.2003 10.4247L5.25 18.375" stroke-width="1.4875" stroke-linecap="round" stroke-linejoin="round" stroke="#3F6553"/>
+<path id="Vector" d="M4.375 2.625H16.625C17.5915 2.625 18.375 3.4085 18.375 4.375V16.625C18.375 17.5915 17.5915 18.375 16.625 18.375H4.375C3.4085 18.375 2.625 17.5915 2.625 16.625V4.375C2.625 3.4085 3.4085 2.625 4.375 2.625Z" stroke-width="1.4875" stroke-linecap="round" stroke-linejoin="round" stroke="#B9492F"/>
+<path id="Vector_2" d="M9.625 7.875C9.625 8.8415 8.8415 9.625 7.875 9.625C6.9085 9.625 6.125 8.8415 6.125 7.875C6.125 6.9085 6.9085 6.125 7.875 6.125C8.8415 6.125 9.625 6.9085 9.625 7.875Z" stroke-width="1.4875" stroke-linecap="round" stroke-linejoin="round" stroke="#B9492F"/>
+<path id="Vector_3" d="M18.375 13.125L15.6747 10.4247C15.3466 10.0967 14.9015 9.91237 14.4375 9.91237C13.9735 9.91237 13.5284 10.0967 13.2003 10.4247L5.25 18.375" stroke-width="1.4875" stroke-linecap="round" stroke-linejoin="round" stroke="#B9492F"/>
 </g>
 </svg>

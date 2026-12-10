@@ -1,8 +1,10 @@
 import type { Memory, Message, Moment, RecallContext, Session } from '../models/CompanionModels';
 import { memoryTextFromMessage } from './ConversationContext';
 import { buildSharedMemory } from './MemoryChronicle';
-import { MemorySearchEntry, searchMemory } from './MemorySearch';
+import { MemorySearchEntry, MemorySearchSignals, searchMemory } from './MemorySearch';
 import { RecallPicker } from './Recall';
+import { recallRelationships } from './RelationshipGraph';
+import { MemoryVectorIndex, SemanticMemoryVectors } from './VectorSearch';
 
 export interface MemorySource {
   getSessions(partnerId: string): Session[];
@@ -21,6 +23,7 @@ const EXPLICIT_MEMORIES = 8;
 export class MemoryService {
   private readonly source: MemorySource;
   private readonly picker: RecallPicker = new RecallPicker();
+  private readonly vectorIndex: MemoryVectorIndex = new MemoryVectorIndex();
 
   constructor(source: MemorySource) {
     this.source = source;
@@ -83,6 +86,10 @@ export class MemoryService {
 
   recallMemories(query: string, partnerId: string, sessionId: string, visibleMessages: Message[],
     limit: number): MemorySearchEntry[] {
+    return this.rankRecall(query, this.recallCandidates(partnerId, sessionId, visibleMessages), limit);
+  }
+
+  recallCandidates(partnerId: string, sessionId: string, visibleMessages: Message[]): MemorySearchEntry[] {
     const candidates: MemorySearchEntry[] = [];
     const otherSessions = this.partnerSessionIds(partnerId);
     if (otherSessions.delete(sessionId)) {
@@ -107,7 +114,23 @@ export class MemoryService {
         candidates.push({ id: moment.id, text: moment.text, sourceId: moment.id, createdAt: moment.createdAt, kind: 'journal' });
       }
     }
-    return searchMemory(query, candidates, limit);
+    return candidates;
+  }
+
+  rankRecall(query: string, candidates: MemorySearchEntry[], limit: number,
+    semantic?: SemanticMemoryVectors): MemorySearchEntry[] {
+    const related = recallRelationships(query, candidates, 2);
+    const signals: MemorySearchSignals = { vectorIndex: this.vectorIndex, semantic,
+      relatedIds: new Set<string>(related.map((item: MemorySearchEntry): string => item.id)) };
+    const matches = searchMemory(query, candidates, limit, signals);
+    if (matches.length < limit) {
+      const sources = new Set<string>(matches.map((item: MemorySearchEntry): string => item.sourceId || item.id));
+      const evidence = related.find((item: MemorySearchEntry): boolean => !sources.has(item.sourceId || item.id));
+      if (evidence) {
+        matches.push(evidence);
+      }
+    }
+    return matches;
   }
 
   buildSharedMemory(now: number = Date.now()): string {
