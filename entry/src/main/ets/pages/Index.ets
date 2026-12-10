@@ -8,6 +8,7 @@ import { ApiConfig, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, emptyApiConfig, isOfficia
 import { ChatScreen } from '../ui/ChatScreen';
 import { JournalScreen, RecallScreen, SharedMemorySheet } from '../ui/MemoryScreens';
 import { PartnerAvatar, PartnerDrawer } from '../ui/PartnerDrawer';
+import { PracticeScreen } from '../ui/PracticeScreen';
 import { PAPER, WHITE, INK, MOSS, SAGE, MUTED, LINE, NOTE } from '../ui/Theme';
 
 const VOLC_TTS_RESOURCE: string = 'seed-tts-2.0';
@@ -23,6 +24,8 @@ function filledAction() {
 struct Index {
   @State private tab: number = 0;
   @State private panel: string = '';
+  @State private practiceVisible: boolean = false;
+  @State private practiceBackRequest: number = 0;
   @State private partners: Partner[] = [];
   @State private sessions: Session[] = [];
   @State private messages: Message[] = [];
@@ -82,6 +85,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.practiceVisible) {
+      this.practiceBackRequest += 1;
+      return true;
+    }
     if (this.panel !== '') {
       this.closePanel();
       return true;
@@ -882,6 +889,7 @@ struct Index {
         }
         this.tabs()
       }.height('100%').width('100%').backgroundColor(PAPER)
+        .visibility(this.practiceVisible ? Visibility.Hidden : Visibility.Visible)
       if (this.panel !== '') {
         Stack({ alignContent: this.panel === 'drawer' ? Alignment.TopStart : Alignment.Bottom }) {
           Column().width('100%').height('100%').backgroundColor('#420B1C13')
@@ -894,6 +902,11 @@ struct Index {
               onSelectPartner: (id: string) => { this.choosePartner(id); if (this.partnerId === id) { this.closePanel(); } },
               onEditPartner: (id: string) => { this.openPartnerEditor(id); },
               onCreateSession: () => { void this.newSession(); },
+              onOpenPractice: () => {
+                this.getUIContext().getFocusController().clearFocus();
+                this.panel = '';
+                this.practiceVisible = true;
+              },
               onSearchChange: (text: string) => { this.sessionSearch = text; },
               onSelectSession: (id: string) => { this.chooseSession(id); }
             }).width('78%').constraintSize({ maxWidth: 330 }).height('100%')
@@ -912,6 +925,13 @@ struct Index {
             this.momentEditor()
           }
         }.height('100%').width('100%')
+      }
+      if (this.practiceVisible) {
+        PracticeScreen({
+          backRequest: this.practiceBackRequest,
+          getConfig: () => this.config,
+          onExit: () => { this.practiceVisible = false; this.panel = 'drawer'; }
+        }).width('100%').height('100%')
       }
     }.height('100%').width('100%').backgroundColor(PAPER)
   }

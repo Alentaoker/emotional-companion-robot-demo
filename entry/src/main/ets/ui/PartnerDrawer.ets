@@ -32,6 +32,7 @@ export struct PartnerDrawer {
   onSelectPartner: (id: string) => void = () => {};
   onEditPartner: (id: string) => void = () => {};
   onCreateSession: () => void = () => {};
+  onOpenPractice: () => void = () => {};
   onSearchChange: (value: string) => void = () => {};
   onSelectSession: (id: string) => void = () => {};
 
@@ -67,6 +68,11 @@ export struct PartnerDrawer {
         .fontColor('#FFFFFF').fontWeight(FontWeight.Medium).fontSize(15).backgroundColor(MOSS)
         .height(44).width('100%').margin({ top: 9 })
         .enabled(this.canCreateSession).onClick(() => { this.onCreateSession(); })
+      Button({ type: ButtonType.Normal }) {
+        Text('沟通练习').fontSize(14).fontColor(INK).fontWeight(FontWeight.Medium).width('100%')
+      }.id('practice-open').accessibilityText('沟通练习').width('100%').height(44)
+        .backgroundColor(NOTE).borderRadius(12).padding({ left: 13, right: 13 })
+        .onClick(() => { this.onOpenPractice(); })
       Row({ space: 8 }) {
         Image($r('app.media.icon_search')).width(16).height(16).objectFit(ImageFit.Contain)
         TextInput({ text: this.search, placeholder: '搜索对话' }).id('session-search').height(42).layoutWeight(1)
