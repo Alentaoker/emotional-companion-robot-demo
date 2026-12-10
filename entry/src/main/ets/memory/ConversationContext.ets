@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Conversation context layering follows BaiShou's context-window builder.
 // https://github.com/foxletters-hq/BaiShou/blob/931a6e8c9269be5dec380413f70b9310ed9b2d23/packages/ai/src/agent/context-window.builder.ts
-import type { Message } from './AppStore';
+import type { Message } from '../models/CompanionModels';
 
 export interface ConversationContext {
   summary: string;

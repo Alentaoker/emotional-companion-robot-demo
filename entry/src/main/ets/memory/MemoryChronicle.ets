@@ -1,4 +1,4 @@
-import { Moment } from './AppStore';
+import type { Moment } from '../models/CompanionModels';
 
 interface ChronicleDay {
   date: Date;

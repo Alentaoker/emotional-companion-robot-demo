@@ -1,4 +1,4 @@
-import { Moment, RecallContext } from './AppStore';
+import type { Moment, RecallContext } from '../models/CompanionModels';
 
 interface JournalSignal {
   id: string;

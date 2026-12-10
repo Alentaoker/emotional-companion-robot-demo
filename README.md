@@ -4,18 +4,18 @@
 
 ## 整体架构
 
-应用由一个鸿蒙 `entry` 模块组成。`EntryAbility` 加载 ArkUI 页面 `Index.ets`，由页面管理陪伴、随记、回忆、伙伴侧栏和设置。业务与数据处理使用 ArkTS。应用数据以手机为存储端，聊天、转写和朗读分别直连用户配置的服务。
+应用由一个鸿蒙 `entry` 模块组成。`EntryAbility` 加载 ArkUI 页面 `Index.ets`，页面持有导航、表单和交互状态，将显示与操作交给独立的界面组件。应用层负责组装对话请求和协调记忆、存储、服务接口。聊天、转写和朗读分别直连用户配置的服务。
 
 ```mermaid
 flowchart LR
     subgraph Device[鸿蒙手机]
-        Entry[EntryAbility] --> UI[ArkUI · 陪伴 / 随记 / 回忆]
-        UI --> Store[AppStore · 本地数据读写]
+        Entry[EntryAbility] --> UI[pages / ui]
+        UI --> App[application · 对话流程与服务装配]
+        App --> Store[infrastructure/storage]
         Store --> Files[(应用私有目录)]
         Store --> Keys[鸿蒙关键资产服务]
-        Store --> Search[长会话摘录 · 检索 · 回忆推荐]
-        Search --> UI
-        UI --> Provider[Provider · 请求与音频处理]
+        App --> Memory[memory · 摘录 / 召回 / 推荐]
+        App --> Provider[infrastructure/providers]
     end
     Provider --> Chat[对话模型 API]
     Provider --> ASR[语音转文字 API]
@@ -24,11 +24,14 @@ flowchart LR
 
 | 代码 | 职责 |
 | --- | --- |
-| [`EntryAbility.ets`](entry/src/main/ets/entryability/EntryAbility.ets)、[`Index.ets`](entry/src/main/ets/pages/Index.ets) | 启动、页面状态、伙伴与会话切换、随记录入、回忆引用、请求组装 |
-| [`AppStore.ets`](entry/src/main/ets/services/AppStore.ets) | 对话与记忆的本地读写、检索候选、接口配置与凭据 |
-| [`ConversationContext.ets`](entry/src/main/ets/services/ConversationContext.ets)、[`MemorySearch.ets`](entry/src/main/ets/services/MemorySearch.ets) | 会话上下文分层和本地记忆检索 |
-| [`Recall.ets`](entry/src/main/ets/services/Recall.ets)、[`MemoryChronicle.ets`](entry/src/main/ets/services/MemoryChronicle.ets) | 加权推荐随记、按月和周整理共同回忆 |
-| [`Provider.ets`](entry/src/main/ets/services/Provider.ets)、[`RecallPhoto.ets`](entry/src/main/ets/services/RecallPhoto.ets) | 对话流式返回、录音转写、朗读播放、显式引用的照片压缩 |
+| [`pages/Index.ets`](entry/src/main/ets/pages/Index.ets) 与 [`ui/`](entry/src/main/ets/ui) | 页面状态，以及只接收数据和回调的陪伴、随记、回忆、共同回忆与伙伴侧栏组件 |
+| [`application/`](entry/src/main/ets/application) | `CompanionServices` 创建并连接实际服务，`ConversationService` 负责消息保存、上下文组装和回复流程 |
+| [`memory/`](entry/src/main/ets/memory) | 通过 `MemorySource` 读取领域数据，处理早期会话摘录、记忆搜索、回忆推荐和共同回忆 |
+| [`models/`](entry/src/main/ets/models) | 伙伴、会话、随记、记忆与接口配置的共享类型 |
+| [`infrastructure/storage/`](entry/src/main/ets/infrastructure/storage) | 分别读写对话、随记、长期记忆和服务配置，负责原子写入和关键资产存储 |
+| [`infrastructure/providers/`](entry/src/main/ets/infrastructure/providers) 与 [`infrastructure/media/`](entry/src/main/ets/infrastructure/media) | 聊天接口、录音转写、朗读播放、系统相册选择和照片压缩 |
+
+`ConversationService` 用接口接收对话数据、待引用的随记、长期记忆写入器和聊天网关。界面组件不组装模型请求，记忆模块不读取鸿蒙文件或发起网络请求。可以用测试数据源和测试网关单独验证这两层。
 
 ## 记忆架构
 
@@ -73,7 +76,7 @@ flowchart LR
 
 ## 构建与测试
 
-使用 Windows、PowerShell 7 和 DevEco Studio。工程目标与兼容版本是 HarmonyOS API 20。将 `DEVECO_HOME` 指向本机 DevEco Studio 安装目录，从仓库根目录运行以下命令。`-Stage` 应指向独立的 ASCII 路径，脚本保留该目录已有的本机签名配置。
+使用 Windows、PowerShell 7 和 DevEco Studio。工程目标与兼容版本是 HarmonyOS API 20。将 `DEVECO_HOME` 指向本机 DevEco Studio 安装目录，从仓库根目录运行以下命令。`-Stage` 应指向独立的 ASCII 路径，脚本镜像工程源码目录，并保留该目录已有的本机签名配置。
 
 ```powershell
 pwsh -File tools/build.ps1 -Stage C:/ohos-build/HarmonyCompanion
