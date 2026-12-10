@@ -1,0 +1,10 @@
+{
+  app: {
+    bundleName: 'com.alentaoker.xiaohe',
+    vendor: 'Suiban',
+    versionCode: 200002,
+    versionName: '0.2.2',
+    icon: '$media:app_icon',
+    label: '$string:app_name'
+  }
+}

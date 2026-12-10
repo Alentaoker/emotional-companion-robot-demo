@@ -1,0 +1,7 @@
+{
+  modelVersion: '5.0.0',
+  name: 'xiaohe-harmony',
+  version: '0.1.0',
+  description: '本地记忆的陪伴与随记',
+  dependencies: {}
+}
